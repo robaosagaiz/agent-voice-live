@@ -1,9 +1,34 @@
+// ---- Assistant Profiles ----
+const ASSISTANTS = {
+  lola: {
+    id: 'lola',
+    title: 'Lola Voice Live',
+    shortLabel: 'Lola',
+    assistantLabel: 'Lola',
+    subtitle: 'OpenClaw, memória e rotinas da Lola',
+  },
+  hermes: {
+    id: 'hermes',
+    title: 'Hermes Voice Live',
+    shortLabel: 'H!',
+    assistantLabel: 'H!',
+    subtitle: 'Hermes com ferramentas, código e raciocínio completo',
+  },
+};
+
 // ---- DOM Elements ----
+const homeView = document.getElementById('homeView');
 const listView = document.getElementById('listView');
 const chatView = document.getElementById('chatView');
+const assistantCards = document.querySelectorAll('.assistant-card[data-assistant]');
+const switchAssistantBtn = document.getElementById('switchAssistantBtn');
+const assistantEyebrow = document.getElementById('assistantEyebrow');
+const assistantSubtitle = document.getElementById('assistantSubtitle');
+const listTitle = document.getElementById('listTitle');
 const newConvBtn = document.getElementById('newConvBtn');
 const convList = document.getElementById('convList');
 const backBtn = document.getElementById('backBtn');
+const chatAssistantLabel = document.getElementById('chatAssistantLabel');
 const chatTitle = document.getElementById('chatTitle');
 const connectBtn = document.getElementById('connectBtn');
 const disconnectBtn = document.getElementById('disconnectBtn');
@@ -19,6 +44,7 @@ const contextFilesSummary = document.getElementById('contextFilesSummary');
 const sendContextBtn = document.getElementById('sendContextBtn');
 
 // ---- State ----
+let currentAssistant = null;
 let ws = null;
 let mediaStream = null;
 let audioCtx = null;
@@ -32,9 +58,45 @@ let reconnectTimer = null;
 let reconnectAttempts = 0;
 let shouldReconnect = false;
 
+function assistantProfile() {
+  return ASSISTANTS[currentAssistant] || ASSISTANTS.hermes;
+}
+
+function assistantQuery() {
+  return `assistant=${encodeURIComponent(currentAssistant || 'hermes')}`;
+}
+
 // ---- Views ----
+function showHomeView() {
+  disconnect();
+  homeView.style.display = 'flex';
+  listView.style.display = 'none';
+  chatView.style.display = 'none';
+  currentConversationId = null;
+}
+
+function selectAssistant(assistantId) {
+  currentAssistant = ASSISTANTS[assistantId] ? assistantId : 'hermes';
+  document.body.dataset.assistant = currentAssistant;
+  showListView();
+}
+
+function updateAssistantChrome() {
+  const profile = assistantProfile();
+  assistantEyebrow.textContent = 'Agent Voice Live';
+  assistantSubtitle.textContent = profile.subtitle;
+  listTitle.textContent = profile.title;
+  chatAssistantLabel.textContent = profile.title;
+}
+
 function showListView() {
   disconnect();
+  if (!currentAssistant) {
+    showHomeView();
+    return;
+  }
+  updateAssistantChrome();
+  homeView.style.display = 'none';
   chatView.style.display = 'none';
   listView.style.display = 'block';
   currentConversationId = null;
@@ -42,10 +104,13 @@ function showListView() {
 }
 
 function showChatView(convId, title) {
+  if (!currentAssistant) selectAssistant('hermes');
+  updateAssistantChrome();
+  homeView.style.display = 'none';
   listView.style.display = 'none';
   chatView.style.display = 'block';
   currentConversationId = convId;
-  chatTitle.textContent = title || 'Nova Conversa';
+  chatTitle.textContent = title || `Nova Conversa com ${assistantProfile().shortLabel}`;
   finalTexts.innerHTML = '';
   partialText.textContent = '';
   setStatus('desconectado');
@@ -59,7 +124,7 @@ function showChatView(convId, title) {
 
 async function loadConversations() {
   try {
-    const res = await fetch('/api/conversations?limit=30');
+    const res = await fetch(`/api/conversations?${assistantQuery()}&limit=30`);
     const data = await res.json();
     if (!data.ok) throw new Error(data.error);
 
@@ -103,7 +168,7 @@ async function loadConversations() {
         const currentTitle = btn.closest('.conv-item').dataset.title;
         const newTitle = prompt('Novo título:', currentTitle);
         if (newTitle && newTitle.trim()) {
-          await fetch(`/api/conversations/${id}`, {
+          await fetch(`/api/conversations/${id}?${assistantQuery()}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ title: newTitle.trim() }),
@@ -120,7 +185,7 @@ async function loadConversations() {
 async function openConversation(convId, title) {
   showChatView(convId, title);
   try {
-    const res = await fetch(`/api/conversations/${convId}`);
+    const res = await fetch(`/api/conversations/${convId}?${assistantQuery()}`);
     const data = await res.json();
     if (data.ok && data.conversation.turns.length > 0) {
       data.conversation.turns.forEach((turn) => appendTranscript(turn.role, turn.text, turn.attachments, turn.kind));
@@ -129,7 +194,7 @@ async function openConversation(convId, title) {
 }
 
 function startNewConversation() {
-  showChatView(null, 'Nova Conversa');
+  showChatView(null, `Nova Conversa com ${assistantProfile().shortLabel}`);
 }
 
 function setStatus(text) {
@@ -296,6 +361,7 @@ function stopCapture() {
 }
 
 function connect({ isReconnect = false } = {}) {
+  if (!currentAssistant) return;
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   clearReconnectTimer();
   shouldReconnect = true;
@@ -310,8 +376,8 @@ function connect({ isReconnect = false } = {}) {
     connectBtn.disabled = true;
     disconnectBtn.disabled = false;
     talkBtn.disabled = false;
-    setStatus('socket conectado, iniciando sessão...');
-    const payload = currentConversationId ? { conversationId: currentConversationId } : {};
+    setStatus(`socket conectado, iniciando ${assistantProfile().shortLabel}...`);
+    const payload = { assistantId: currentAssistant, ...(currentConversationId ? { conversationId: currentConversationId } : {}) };
     ws.send(JSON.stringify({ type: 'client.start', payload }));
     updateComposerState();
   };
@@ -374,7 +440,8 @@ function connect({ isReconnect = false } = {}) {
         return;
       }
       if (state === 'tool_call') {
-        setStatus(`🔧 Consultando Lola... (${event.payload.tool})`);
+        const label = event.payload?.assistantLabel || assistantProfile().assistantLabel;
+        setStatus(`🔧 Consultando ${label}... (${event.payload.tool})`);
         return;
       }
       hideReconnectNotice();
@@ -430,7 +497,7 @@ function appendTranscript(role, text, attachments = [], kind = 'voice') {
   wrapper.className = `turn ${role === 'user' ? 'turn-user' : 'turn-assistant'}${kind === 'context' ? ' turn-context' : ''}`;
 
   const label = document.createElement('strong');
-  if (role === 'assistant') label.textContent = '✨ Lola';
+  if (role === 'assistant') label.textContent = `✨ ${assistantProfile().assistantLabel}`;
   else label.textContent = kind === 'context' ? '📎 Robson' : '🧑 Robson';
   wrapper.appendChild(label);
 
@@ -532,7 +599,7 @@ chatTitle.addEventListener('click', async () => {
   if (!currentConversationId) return;
   const newTitle = prompt('Novo título:', chatTitle.textContent);
   if (newTitle && newTitle.trim()) {
-    await fetch(`/api/conversations/${currentConversationId}`, {
+    await fetch(`/api/conversations/${currentConversationId}?${assistantQuery()}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title: newTitle.trim() }),
@@ -541,6 +608,10 @@ chatTitle.addEventListener('click', async () => {
   }
 });
 
+assistantCards.forEach((card) => {
+  card.addEventListener('click', () => selectAssistant(card.dataset.assistant));
+});
+switchAssistantBtn.addEventListener('click', showHomeView);
 newConvBtn.addEventListener('click', startNewConversation);
 backBtn.addEventListener('click', showListView);
 connectBtn.addEventListener('click', connect);
@@ -556,6 +627,6 @@ talkBtn.addEventListener('click', async (e) => {
 contextFiles.addEventListener('change', updateSelectedFilesSummary);
 sendContextBtn.addEventListener('click', sendContext);
 
-loadConversations();
+showHomeView();
 updateComposerState();
 updateSelectedFilesSummary();

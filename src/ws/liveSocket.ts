@@ -12,12 +12,17 @@ import {
   updateConversation,
   type ConversationAttachment,
 } from '../services/conversationStore';
-import { attachContextToSession, destroySession } from '../services/lolaTools';
+import {
+  assistantSessionKey,
+  getAssistantProfile,
+  parseAssistantId,
+  type AssistantId,
+} from '../services/assistantProfiles';
 import { logger } from '../utils/logger';
 import { ensureBase64 } from '../utils/audio';
 import type { ClientEvent, ServerEvent } from '../types/events';
 
-const UPLOAD_DIR = path.join(process.cwd(), 'data', 'uploads');
+const UPLOAD_ROOT = path.join(process.cwd(), 'data', 'uploads');
 const MAX_ATTACHMENTS = 4;
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const RECONNECT_GRACE_MS = 120000;
@@ -50,6 +55,7 @@ function buildContextTurnText(text: string, attachments: Array<Pick<Conversation
 }
 
 async function saveContextAttachments(
+  assistantId: AssistantId,
   conversationId: string,
   inputs: ContextAttachmentInput[],
 ): Promise<Array<ConversationAttachment & { data: string; localPath: string }>> {
@@ -57,7 +63,7 @@ async function saveContextAttachments(
     throw new Error(`Envie no máximo ${MAX_ATTACHMENTS} arquivos por vez.`);
   }
 
-  const convDir = path.join(UPLOAD_DIR, conversationId);
+  const convDir = path.join(UPLOAD_ROOT, assistantId, conversationId);
   await fs.mkdir(convDir, { recursive: true });
 
   const saved: Array<ConversationAttachment & { data: string; localPath: string }> = [];
@@ -81,7 +87,7 @@ async function saveContextAttachments(
       name: safeName,
       mimeType: attachment.mimeType || 'application/octet-stream',
       size: attachment.size || buffer.byteLength,
-      url: `/uploads/${conversationId}/${encodeURIComponent(storedName)}`,
+      url: `/uploads/${assistantId}/${conversationId}/${encodeURIComponent(storedName)}`,
       data: attachment.data,
       localPath,
     });
@@ -102,6 +108,8 @@ export function setupLiveSocket(server: http.Server): WebSocketServer {
     logger.info({ ip: req.socket.remoteAddress }, 'WS client connected');
     let sessionId: string | null = null;
     let conversationId: string | null = null;
+    let assistantId: AssistantId = 'hermes';
+
     const heartbeat = setInterval(() => {
       if (ws.readyState !== ws.OPEN) return;
       try {
@@ -116,6 +124,8 @@ export function setupLiveSocket(server: http.Server): WebSocketServer {
 
       const currentSessionId = sessionId;
       const currentConversationId = conversationId;
+      const currentAssistantId = assistantId;
+      const currentProfile = getAssistantProfile(currentAssistantId);
 
       if (currentSessionId) {
         const bridge = manager.get(currentSessionId);
@@ -128,32 +138,33 @@ export function setupLiveSocket(server: http.Server): WebSocketServer {
 
       if (!currentConversationId) return;
 
+      const cleanupKey = assistantSessionKey(currentAssistantId, currentConversationId);
       if (options.preserveConversation) {
-        const existing = pendingConversationCleanup.get(currentConversationId);
+        const existing = pendingConversationCleanup.get(cleanupKey);
         if (existing) clearTimeout(existing);
 
         const timer = setTimeout(() => {
-          pendingConversationCleanup.delete(currentConversationId);
-          endConversation(currentConversationId).catch(() => {});
-          destroySession(currentConversationId);
-          logger.info({ conversationId: currentConversationId }, 'Conversation cleanup grace expired');
+          pendingConversationCleanup.delete(cleanupKey);
+          endConversation(currentAssistantId, currentConversationId).catch(() => {});
+          currentProfile.destroySession(currentConversationId);
+          logger.info({ assistantId: currentAssistantId, conversationId: currentConversationId }, 'Conversation cleanup grace expired');
         }, RECONNECT_GRACE_MS);
 
-        pendingConversationCleanup.set(currentConversationId, timer);
+        pendingConversationCleanup.set(cleanupKey, timer);
         logger.info(
-          { conversationId: currentConversationId, graceMs: RECONNECT_GRACE_MS },
+          { assistantId: currentAssistantId, conversationId: currentConversationId, graceMs: RECONNECT_GRACE_MS },
           'Preserving conversation for quick reconnect',
         );
         return;
       }
 
-      const existing = pendingConversationCleanup.get(currentConversationId);
+      const existing = pendingConversationCleanup.get(cleanupKey);
       if (existing) {
         clearTimeout(existing);
-        pendingConversationCleanup.delete(currentConversationId);
+        pendingConversationCleanup.delete(cleanupKey);
       }
-      await endConversation(currentConversationId);
-      destroySession(currentConversationId);
+      await endConversation(currentAssistantId, currentConversationId);
+      currentProfile.destroySession(currentConversationId);
     };
 
     ws.on('message', async (raw: RawData) => {
@@ -163,71 +174,75 @@ export function setupLiveSocket(server: http.Server): WebSocketServer {
         if (event.type === 'client.start') {
           await cleanup();
 
+          assistantId = parseAssistantId(event.payload?.assistantId);
+          const profile = getAssistantProfile(assistantId);
           const resumeConvId = event.payload?.conversationId as string | undefined;
+
           if (resumeConvId) {
-            const pending = pendingConversationCleanup.get(resumeConvId);
+            const pending = pendingConversationCleanup.get(assistantSessionKey(assistantId, resumeConvId));
             if (pending) {
               clearTimeout(pending);
-              pendingConversationCleanup.delete(resumeConvId);
-              logger.info({ convId: resumeConvId }, 'Cancelled pending cleanup after reconnect');
+              pendingConversationCleanup.delete(assistantSessionKey(assistantId, resumeConvId));
+              logger.info({ assistantId, convId: resumeConvId }, 'Cancelled pending cleanup after reconnect');
             }
           }
 
           let bridgeOptions: BridgeOptions;
 
           if (resumeConvId) {
-            const existing = await getConversation(resumeConvId);
+            const existing = await getConversation(assistantId, resumeConvId);
             if (existing) {
               conversationId = resumeConvId;
-              await updateConversation(resumeConvId, { status: 'active' });
+              await updateConversation(assistantId, resumeConvId, { status: 'active' });
               const contextSummary = existing.turns
                 .slice(-20)
-                .map((t) => `${t.role === 'user' ? 'Robson' : 'Lola'}: ${t.text}`)
+                .map((t) => `${t.role === 'user' ? profile.userLabel : profile.assistantLabel}: ${t.text}`)
                 .join('\n');
               bridgeOptions = {
+                assistantId,
                 conversationId: resumeConvId,
                 previousContext: contextSummary || undefined,
                 resumeHandle: existing.geminiResumeHandle || undefined,
               };
-              logger.info({ convId: resumeConvId, turns: existing.turns.length }, 'Resuming conversation');
+              logger.info({ assistantId, convId: resumeConvId, turns: existing.turns.length }, 'Resuming conversation');
             } else {
-              const conv = await createConversation();
+              const conv = await createConversation(assistantId);
               conversationId = conv.id;
-              bridgeOptions = { conversationId: conv.id };
+              bridgeOptions = { assistantId, conversationId: conv.id };
             }
           } else {
-            const conv = await createConversation();
+            const conv = await createConversation(assistantId);
             conversationId = conv.id;
-            bridgeOptions = { conversationId: conv.id };
+            bridgeOptions = { assistantId, conversationId: conv.id };
           }
 
           const bridge = new GeminiLiveBridge();
           sessionId = manager.create(bridge);
 
           bridge.on('ready', () =>
-            sendJson(ws, { type: 'server.ready', payload: { conversationId } }),
+            sendJson(ws, {
+              type: 'server.ready',
+              payload: { conversationId, assistantId, assistantLabel: profile.assistantLabel },
+            }),
           );
 
           bridge.on('partialText', (text) =>
             sendJson(ws, { type: 'server.partial_text', payload: { text } }),
           );
 
-          // User turn complete — save and send to frontend
           bridge.on('userTurnComplete', async (text: string) => {
             sendJson(ws, { type: 'server.final_text', payload: { text, role: 'user' } });
             if (conversationId && text) {
-              await addTurn(conversationId, 'user', text);
+              await addTurn(assistantId, conversationId, 'user', text);
             }
           });
 
-          // Assistant turn complete — save full transcript and send
           bridge.on('assistantTurnComplete', async (text: string) => {
-            sendJson(ws, { type: 'server.final_text', payload: { text, role: 'assistant' } });
+            sendJson(ws, { type: 'server.final_text', payload: { text, role: 'assistant', assistantLabel: profile.assistantLabel } });
             if (conversationId && text) {
-              await addTurn(conversationId, 'assistant', text);
-              // Save resume handle
+              await addTurn(assistantId, conversationId, 'assistant', text);
               if (bridge.resumeHandle) {
-                await updateConversation(conversationId, {
+                await updateConversation(assistantId, conversationId, {
                   geminiResumeHandle: bridge.resumeHandle,
                 });
               }
@@ -235,7 +250,10 @@ export function setupLiveSocket(server: http.Server): WebSocketServer {
           });
 
           bridge.on('toolCallStart', (toolName: string) => {
-            sendJson(ws, { type: 'server.state', payload: { state: 'tool_call', tool: toolName } });
+            sendJson(ws, {
+              type: 'server.state',
+              payload: { state: 'tool_call', tool: toolName, assistantLabel: profile.assistantLabel },
+            });
           });
 
           bridge.on('audio', (audio, mimeType) =>
@@ -248,7 +266,7 @@ export function setupLiveSocket(server: http.Server): WebSocketServer {
             sendJson(ws, { type: 'server.state', payload: { state: 'reconnecting', attempt } });
           });
           bridge.on('error', (message) => {
-            logger.error({ message }, 'GeminiLiveBridge error');
+            logger.error({ assistantId, message }, 'GeminiLiveBridge error');
             sendJson(ws, { type: 'server.error', payload: { message } });
           });
 
@@ -276,6 +294,7 @@ export function setupLiveSocket(server: http.Server): WebSocketServer {
             return;
           }
 
+          const profile = getAssistantProfile(assistantId);
           const text = String(event.payload?.text || '').trim();
           const attachmentsInput = Array.isArray(event.payload?.attachments)
             ? (event.payload?.attachments as ContextAttachmentInput[])
@@ -286,10 +305,10 @@ export function setupLiveSocket(server: http.Server): WebSocketServer {
             return;
           }
 
-          const savedAttachments = await saveContextAttachments(conversationId, attachmentsInput);
+          const savedAttachments = await saveContextAttachments(assistantId, conversationId, attachmentsInput);
           const transcriptText = buildContextTurnText(text, savedAttachments);
 
-          await addTurn(conversationId, 'user', transcriptText, {
+          await addTurn(assistantId, conversationId, 'user', transcriptText, {
             kind: 'context',
             attachments: savedAttachments.map(({ data: _data, localPath: _localPath, ...attachment }) => attachment),
           });
@@ -301,7 +320,7 @@ export function setupLiveSocket(server: http.Server): WebSocketServer {
               ['Arquivos anexados nesta conversa:', ...savedAttachments.map((file) => `- ${file.name} (${file.mimeType}) em ${file.localPath}`)].join('\n'),
             );
           }
-          attachContextToSession(conversationId, sessionContextParts.join('\n\n'));
+          profile.attachContextToSession(conversationId, sessionContextParts.join('\n\n'));
 
           bridge.sendContext({
             text,

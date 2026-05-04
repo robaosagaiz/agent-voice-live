@@ -78,7 +78,7 @@ export async function executeTool(
   args: Record<string, unknown>,
   conversationId?: string,
 ): Promise<string> {
-  logger.info({ tool: name, args, conversationId }, 'Executing tool');
+  logger.info({ tool: name, conversationId }, 'Executing Lola tool');
 
   try {
     switch (name) {

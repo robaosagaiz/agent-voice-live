@@ -25,7 +25,7 @@ setupLiveSocket(server);
 server.listen(config.PORT, config.HOST, () => {
   logger.info(
     { host: config.HOST, port: config.PORT, model: config.GEMINI_MODEL },
-    'Lola Voice Live server on',
+    'Agent Voice Live server on',
   );
   if (!config.GEMINI_API_KEY) {
     logger.warn('GEMINI_API_KEY ausente: a conexão live falhará até configurar o .env');

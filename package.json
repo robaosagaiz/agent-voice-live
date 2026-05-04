@@ -1,12 +1,13 @@
 {
-  "name": "lola-voice-live",
+  "name": "agent-voice-live",
   "version": "1.0.0",
-  "description": "",
+  "description": "Agent Voice Live: unified Gemini Live voice frontend for Lola and H!/Hermes",
   "main": "dist/server.js",
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc -p .",
-    "start": "node dist/server.js"
+    "start": "node dist/server.js",
+    "test:agent": "node scripts/test-agent-voice-live.js"
   },
   "keywords": [],
   "author": "",

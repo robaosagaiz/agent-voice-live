@@ -1,7 +1,12 @@
 import { EventEmitter } from 'node:events';
 import { config } from '../config';
-import { buildLolaSystemInstruction } from './lolaContext';
-import { lolaToolDeclarations, executeTool } from './lolaTools';
+import {
+  assistantProfiles,
+  executeAssistantTool,
+  getAssistantProfile,
+  type AssistantId,
+  type AssistantProfile,
+} from './assistantProfiles';
 import { logger } from '../utils/logger';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -10,6 +15,7 @@ type AnyMessage = any;
 type GeminiSession = any;
 
 export interface BridgeOptions {
+  assistantId: AssistantId;
   conversationId: string;
   previousContext?: string;
   resumeHandle?: string;
@@ -45,6 +51,8 @@ export class GeminiLiveBridge extends EventEmitter {
   private session: GeminiSession | null = null;
   private tFirstChunkStart: number | null = null;
   private conversationId: string = '';
+  private assistantId: AssistantId = 'hermes';
+  private assistantProfile: AssistantProfile = assistantProfiles.hermes;
   private lastResumeHandle: string | null = null;
   private reconnectCount = 0;
   private options: BridgeOptions | null = null;
@@ -60,29 +68,31 @@ export class GeminiLiveBridge extends EventEmitter {
     }
 
     this.options = options;
+    this.assistantId = options.assistantId;
+    this.assistantProfile = getAssistantProfile(options.assistantId);
     this.conversationId = options.conversationId;
     this._closed = false;
 
     const { GoogleGenAI, Modality, Type } = await import('@google/genai');
     const ai = new GoogleGenAI({ apiKey: config.GEMINI_API_KEY });
 
-    const toolDecls = lolaToolDeclarations.map((t) => ({
+    const toolDecls = this.assistantProfile.toolDeclarations.map((t) => ({
       ...t,
       parameters: t.parameters
         ? {
             ...t.parameters,
             type: Type.OBJECT,
             properties: Object.fromEntries(
-              Object.entries(t.parameters.properties).map(([k, v]) => [
-                k,
-                { ...v, type: v.type === 'string' ? Type.STRING : Type.STRING },
-              ]),
+              Object.entries(t.parameters.properties).map(([k, v]) => {
+                const prop = v as { type?: string; description?: string };
+                return [k, { ...prop, type: prop.type === 'string' ? Type.STRING : Type.STRING }];
+              }),
             ),
           }
         : undefined,
     }));
 
-    let systemText = buildLolaSystemInstruction();
+    let systemText = this.assistantProfile.buildSystemInstruction();
     if (options.previousContext) {
       systemText += `\n\n## Contexto da conversa anterior\n${options.previousContext}`;
     }
@@ -92,7 +102,7 @@ export class GeminiLiveBridge extends EventEmitter {
       systemInstruction: { parts: [{ text: systemText }] },
       speechConfig: {
         languageCode: 'pt-BR',
-        voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Aoede' } },
+        voiceConfig: { prebuiltVoiceConfig: { voiceName: this.assistantProfile.voiceName } },
       },
       inputAudioTranscription: {},
       outputAudioTranscription: {},
@@ -317,9 +327,14 @@ export class GeminiLiveBridge extends EventEmitter {
     try {
       const responses: Array<{ id: string; name: string; response: { result: string } }> = [];
       for (const call of calls) {
-        logger.info({ tool: call.name, args: call.args }, 'Tool call received');
+        logger.info({ tool: call.name }, 'Tool call received');
         this.emit('toolCallStart', call.name);
-        const result = await executeTool(call.name, call.args, this.conversationId);
+        const result = await executeAssistantTool(
+          this.assistantId,
+          call.name,
+          call.args,
+          this.conversationId,
+        );
         logger.info({ tool: call.name, resultLen: result.length }, 'Tool call completed');
         responses.push({ id: call.id, name: call.name, response: { result } });
       }

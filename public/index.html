@@ -3,15 +3,46 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1" />
-    <title>Lola Voice Live</title>
+    <title>Agent Voice Live</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
     <main class="app">
+      <!-- Home / assistant picker -->
+      <div id="homeView" class="home-view">
+        <p class="eyebrow">Agent Voice Live</p>
+        <h1>Com quem você quer falar?</h1>
+        <p class="subtitle">Escolha uma identidade. Contexto, histórico, ferramentas e sessões ficam separados.</p>
+
+        <div class="assistant-grid">
+          <button class="assistant-card assistant-card-lola" data-assistant="lola">
+            <span class="assistant-avatar">L</span>
+            <span class="assistant-card-copy">
+              <strong>Lola</strong>
+              <small>OpenClaw, memória e rotinas da Lola</small>
+            </span>
+          </button>
+
+          <button class="assistant-card assistant-card-hermes" data-assistant="hermes">
+            <span class="assistant-avatar">H!</span>
+            <span class="assistant-card-copy">
+              <strong>H!/Hermes</strong>
+              <small>Hermes com ferramentas, código e raciocínio completo</small>
+            </span>
+          </button>
+        </div>
+      </div>
+
       <!-- Conversation List View -->
-      <div id="listView">
-        <h1>Lola Voice Live</h1>
-        <p class="subtitle">Conversas por voz em tempo real</p>
+      <div id="listView" style="display: none">
+        <div class="list-header">
+          <div>
+            <p id="assistantEyebrow" class="eyebrow">Agent Voice Live</p>
+            <h1 id="listTitle">Agent Voice Live</h1>
+            <p id="assistantSubtitle" class="subtitle">Conversas por voz em tempo real</p>
+          </div>
+          <button id="switchAssistantBtn" class="icon-btn">Trocar</button>
+        </div>
 
         <button id="newConvBtn" class="primary">+ Nova Conversa</button>
 
@@ -24,7 +55,10 @@
       <div id="chatView" style="display: none">
         <div class="chat-header">
           <button id="backBtn" class="icon-btn">← Voltar</button>
-          <h2 id="chatTitle">Nova Conversa</h2>
+          <div class="chat-title-wrap">
+            <p id="chatAssistantLabel" class="eyebrow">Agent Voice Live</p>
+            <h2 id="chatTitle">Nova Conversa</h2>
+          </div>
         </div>
 
         <div class="row">

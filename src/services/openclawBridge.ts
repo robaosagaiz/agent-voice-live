@@ -14,6 +14,23 @@ let _cachedToken: string | null = null;
 
 async function getGatewayToken(): Promise<string> {
   if (_cachedToken) return _cachedToken;
+
+  if (process.env.OPENCLAW_TOKEN) {
+    _cachedToken = process.env.OPENCLAW_TOKEN;
+    return _cachedToken;
+  }
+
+  if (process.env.OPENCLAW_AUTH_B64) {
+    try {
+      const raw = Buffer.from(process.env.OPENCLAW_AUTH_B64, 'base64').toString('utf-8');
+      const parsed = JSON.parse(raw);
+      _cachedToken = parsed?.gateway?.auth?.token || parsed?.token || '';
+      return _cachedToken!;
+    } catch {
+      return '';
+    }
+  }
+
   try {
     const raw = await fs.readFile(
       path.join(process.env.HOME || '/Users/lolaclawdbot', '.openclaw/openclaw.json'),

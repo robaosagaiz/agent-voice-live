@@ -1,13 +1,14 @@
 /**
- * Conversation persistence layer.
+ * Assistant-scoped conversation persistence layer.
  * Uses atomic writes + per-conversation mutex to avoid corruption.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { logger } from '../utils/logger';
+import type { AssistantId } from './assistantProfiles';
 
-const DATA_DIR = path.join(process.cwd(), 'data', 'conversations');
+const DATA_ROOT = path.join(process.cwd(), 'data', 'conversations');
 
 export interface ConversationAttachment {
   name: string;
@@ -26,11 +27,13 @@ export interface ConversationTurn {
 
 export interface ConversationMeta {
   id: string;
+  assistantId: AssistantId;
   title: string;
   createdAt: string;
   updatedAt: string;
   turns: ConversationTurn[];
-  openclawSessionKey: string | null;
+  hermesSessionId?: string | null;
+  openclawSessionKey?: string | null;
   geminiResumeHandle: string | null;
   durationMs: number;
   status: 'active' | 'ended';
@@ -41,47 +44,58 @@ export interface AddTurnOptions {
   attachments?: ConversationAttachment[];
 }
 
-/** Per-conversation write locks to prevent race conditions */
+/** Per-assistant/conversation write locks to prevent race conditions */
 const writeLocks = new Map<string, Promise<void>>();
 
-async function withLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
-  const prev = writeLocks.get(id) ?? Promise.resolve();
+function lockKey(assistantId: AssistantId, id: string): string {
+  return `${assistantId}:${id}`;
+}
+
+async function withLock<T>(assistantId: AssistantId, id: string, fn: () => Promise<T>): Promise<T> {
+  const key = lockKey(assistantId, id);
+  const prev = writeLocks.get(key) ?? Promise.resolve();
   let resolve: () => void;
   const next = new Promise<void>((r) => { resolve = r; });
-  writeLocks.set(id, next);
+  writeLocks.set(key, next);
 
   try {
     await prev;
     return await fn();
   } finally {
     resolve!();
-    // Clean up if this is still the latest lock
-    if (writeLocks.get(id) === next) writeLocks.delete(id);
+    if (writeLocks.get(key) === next) writeLocks.delete(key);
   }
 }
 
-async function ensureDir() {
-  await fs.mkdir(DATA_DIR, { recursive: true });
+export function conversationDir(assistantId: AssistantId): string {
+  return path.join(DATA_ROOT, assistantId);
 }
 
-function filePath(id: string) {
-  return path.join(DATA_DIR, `${id}.json`);
+async function ensureDir(assistantId: AssistantId): Promise<void> {
+  await fs.mkdir(conversationDir(assistantId), { recursive: true });
 }
 
-/** Atomic write — write to .tmp then rename */
+function filePath(assistantId: AssistantId, id: string): string {
+  return path.join(conversationDir(assistantId), `${id}.json`);
+}
+
 async function atomicWrite(fp: string, data: string): Promise<void> {
-  const tmp = fp + '.tmp';
+  const tmp = `${fp}.tmp`;
   await fs.writeFile(tmp, data, 'utf-8');
   await fs.rename(tmp, fp);
 }
 
-/** Robust JSON parse — handle corrupted files */
-function safeParseJSON(raw: string): ConversationMeta | null {
-  // Try normal parse first
+function safeParseJSON(raw: string, assistantId: AssistantId): ConversationMeta | null {
+  const normalize = (conv: ConversationMeta): ConversationMeta => ({
+    ...conv,
+    assistantId: conv.assistantId ?? assistantId,
+    hermesSessionId: conv.hermesSessionId ?? null,
+    openclawSessionKey: conv.openclawSessionKey ?? null,
+  });
+
   try {
-    return JSON.parse(raw) as ConversationMeta;
+    return normalize(JSON.parse(raw) as ConversationMeta);
   } catch {
-    // Try to find the first complete JSON object
     let depth = 0;
     let start = -1;
     for (let i = 0; i < raw.length; i++) {
@@ -92,66 +106,76 @@ function safeParseJSON(raw: string): ConversationMeta | null {
         depth--;
         if (depth === 0 && start >= 0) {
           try {
-            return JSON.parse(raw.slice(start, i + 1)) as ConversationMeta;
+            return normalize(JSON.parse(raw.slice(start, i + 1)) as ConversationMeta);
           } catch {
             // continue looking
           }
         }
       }
     }
-    logger.warn({ rawLen: raw.length }, 'Failed to parse conversation file');
+    logger.warn({ rawLen: raw.length, assistantId }, 'Failed to parse conversation file');
     return null;
   }
 }
 
-export async function createConversation(): Promise<ConversationMeta> {
-  await ensureDir();
+export async function createConversation(assistantId: AssistantId): Promise<ConversationMeta> {
+  await ensureDir(assistantId);
   const conv: ConversationMeta = {
     id: randomUUID(),
+    assistantId,
     title: `Conversa ${new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}`,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     turns: [],
+    hermesSessionId: null,
     openclawSessionKey: null,
     geminiResumeHandle: null,
     durationMs: 0,
     status: 'active',
   };
-  await atomicWrite(filePath(conv.id), JSON.stringify(conv, null, 2));
-  logger.info({ convId: conv.id }, 'Conversation created');
+  await atomicWrite(filePath(assistantId, conv.id), JSON.stringify(conv, null, 2));
+  logger.info({ convId: conv.id, assistantId }, 'Conversation created');
   return conv;
 }
 
-export async function getConversation(id: string): Promise<ConversationMeta | null> {
+export async function getConversation(
+  assistantId: AssistantId,
+  id: string,
+): Promise<ConversationMeta | null> {
   try {
-    const raw = await fs.readFile(filePath(id), 'utf-8');
-    return safeParseJSON(raw);
+    const raw = await fs.readFile(filePath(assistantId, id), 'utf-8');
+    return safeParseJSON(raw, assistantId);
   } catch {
     return null;
   }
 }
 
-export async function updateConversation(id: string, patch: Partial<ConversationMeta>): Promise<void> {
-  await withLock(id, async () => {
-    const conv = await getConversation(id);
+export async function updateConversation(
+  assistantId: AssistantId,
+  id: string,
+  patch: Partial<ConversationMeta>,
+): Promise<void> {
+  await withLock(assistantId, id, async () => {
+    const conv = await getConversation(assistantId, id);
     if (!conv) return;
-    Object.assign(conv, patch, { updatedAt: new Date().toISOString() });
-    await atomicWrite(filePath(id), JSON.stringify(conv, null, 2));
+    Object.assign(conv, patch, { assistantId, updatedAt: new Date().toISOString() });
+    await atomicWrite(filePath(assistantId, id), JSON.stringify(conv, null, 2));
   });
 }
 
 export async function addTurn(
+  assistantId: AssistantId,
   id: string,
   role: 'user' | 'assistant' | 'system',
   text: string,
   options: AddTurnOptions = {},
 ): Promise<void> {
-  if (!text || !text.trim()) return; // Skip empty turns
-  
-  await withLock(id, async () => {
-    const conv = await getConversation(id);
+  if (!text || !text.trim()) return;
+
+  await withLock(assistantId, id, async () => {
+    const conv = await getConversation(assistantId, id);
     if (!conv) {
-      logger.warn({ convId: id, role }, 'Cannot add turn — conversation not found');
+      logger.warn({ convId: id, assistantId, role }, 'Cannot add turn — conversation not found');
       return;
     }
     conv.turns.push({
@@ -163,41 +187,43 @@ export async function addTurn(
     });
     conv.updatedAt = new Date().toISOString();
 
-    // Auto-title from first substantial user turn
     const userTurns = conv.turns.filter((t) => t.role === 'user');
     if (userTurns.length <= 2 && role === 'user' && text.length > 10) {
       const firstSentence = text.split(/[.!?]/)[0].trim();
       conv.title = firstSentence.slice(0, 80) || conv.title;
     }
 
-    await atomicWrite(filePath(id), JSON.stringify(conv, null, 2));
-    logger.debug({ convId: id, role, textLen: text.length, totalTurns: conv.turns.length }, 'Turn added');
+    await atomicWrite(filePath(assistantId, id), JSON.stringify(conv, null, 2));
+    logger.debug({ convId: id, assistantId, role, textLen: text.length, totalTurns: conv.turns.length }, 'Turn added');
   });
 }
 
-export async function endConversation(id: string): Promise<void> {
-  await withLock(id, async () => {
-    const conv = await getConversation(id);
+export async function endConversation(assistantId: AssistantId, id: string): Promise<void> {
+  await withLock(assistantId, id, async () => {
+    const conv = await getConversation(assistantId, id);
     if (!conv) return;
     conv.status = 'ended';
     const created = new Date(conv.createdAt).getTime();
     conv.durationMs = Date.now() - created;
     conv.updatedAt = new Date().toISOString();
-    await atomicWrite(filePath(id), JSON.stringify(conv, null, 2));
-    logger.info({ convId: id, turns: conv.turns.length, durationMs: conv.durationMs }, 'Conversation ended');
+    await atomicWrite(filePath(assistantId, id), JSON.stringify(conv, null, 2));
+    logger.info({ convId: id, assistantId, turns: conv.turns.length, durationMs: conv.durationMs }, 'Conversation ended');
   });
 }
 
-export async function listConversations(limit = 50): Promise<Omit<ConversationMeta, 'turns'>[]> {
-  await ensureDir();
-  const files = await fs.readdir(DATA_DIR);
+export async function listConversations(
+  assistantId: AssistantId,
+  limit = 50,
+): Promise<Omit<ConversationMeta, 'turns'>[]> {
+  await ensureDir(assistantId);
+  const files = await fs.readdir(conversationDir(assistantId));
   const jsonFiles = files.filter((f) => f.endsWith('.json') && !f.endsWith('.tmp')).sort().reverse();
 
   const result: Omit<ConversationMeta, 'turns'>[] = [];
   for (const f of jsonFiles.slice(0, limit)) {
     try {
-      const raw = await fs.readFile(path.join(DATA_DIR, f), 'utf-8');
-      const conv = safeParseJSON(raw);
+      const raw = await fs.readFile(path.join(conversationDir(assistantId), f), 'utf-8');
+      const conv = safeParseJSON(raw, assistantId);
       if (!conv) continue;
       const { turns, ...meta } = conv;
       (meta as any).turnCount = turns.length;
