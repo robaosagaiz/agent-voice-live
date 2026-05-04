@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1" />
+    <title>Lola Voice Live</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="app">
+      <!-- Conversation List View -->
+      <div id="listView">
+        <h1>Lola Voice Live</h1>
+        <p class="subtitle">Conversas por voz em tempo real</p>
+
+        <button id="newConvBtn" class="primary">+ Nova Conversa</button>
+
+        <div id="convList" class="conv-list">
+          <p class="loading">Carregando conversas...</p>
+        </div>
+      </div>
+
+      <!-- Active Conversation View -->
+      <div id="chatView" style="display: none">
+        <div class="chat-header">
+          <button id="backBtn" class="icon-btn">← Voltar</button>
+          <h2 id="chatTitle">Nova Conversa</h2>
+        </div>
+
+        <div class="row">
+          <button id="connectBtn">Conectar</button>
+          <button id="disconnectBtn" class="secondary" disabled>Desconectar</button>
+        </div>
+
+        <button id="talkBtn" class="talk" disabled>Microfone ligado</button>
+
+        <div class="status">
+          <div><strong>Status:</strong> <span id="statusText">desconectado</span></div>
+          <div><strong>Latência:</strong> <span id="latencyText">-</span></div>
+          <div id="reconnectNotice" style="display:none" class="reconnect-notice">🔄 Reconectando...</div>
+        </div>
+
+        <section class="transcript">
+          <h2>Transcrição</h2>
+          <p id="partialText" class="partial"></p>
+          <div id="finalTexts" class="finals"></div>
+        </section>
+
+        <section class="composer">
+          <h2>Texto, link ou arquivo</h2>
+          <textarea
+            id="contextInput"
+            rows="4"
+            placeholder="Cole um texto, link ou observação para entrar nesta conversa"
+          ></textarea>
+          <div class="composer-actions">
+            <label class="file-picker" for="contextFiles">📎 Anexar arquivo</label>
+            <input id="contextFiles" type="file" multiple />
+            <span id="contextFilesSummary" class="file-summary">Nenhum arquivo</span>
+          </div>
+          <button id="sendContextBtn" class="secondary">Enviar para esta conversa</button>
+        </section>
+      </div>
+    </main>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
