@@ -167,6 +167,14 @@ export class HermesSession {
         headers.Authorization = `Bearer ${config.HERMES_API_KEY}`;
       }
 
+      // The API server belongs to the real H! on Robson's Mac. Reuse a stable
+      // Hermes session id per voice conversation so tools, memory and session
+      // history continue on the real agent instead of becoming stateless calls.
+      if (!this.sessionId) {
+        this.sessionId = `agent-voice-live-${this.conversationId}`;
+      }
+      headers['X-Hermes-Session-Id'] = this.sessionId;
+
       const res = await fetch(`${config.HERMES_API_URL.replace(/\/$/, '')}/chat/completions`, {
         method: 'POST',
         headers,
@@ -185,6 +193,11 @@ export class HermesSession {
           'Hermes API failed',
         );
         return `Não consegui consultar Hermes agora. O backend respondeu ${res.status}.`;
+      }
+
+      const returnedSessionId = res.headers.get('x-hermes-session-id');
+      if (returnedSessionId) {
+        this.sessionId = returnedSessionId;
       }
 
       const data = (await res.json()) as {
